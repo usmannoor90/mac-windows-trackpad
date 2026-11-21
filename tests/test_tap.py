@@ -61,6 +61,24 @@ check("Cmd+Delete (Move to Trash) untouched", code_of(ev) == m.KEY_DELETE)
 ev = fk.handle(m.kCGEventKeyDown, key(0))
 check("letters untouched", code_of(ev) == 0 and not has_cmd(ev))
 
+# Spotlight (or any panel) holding keyboard focus while Finder stays frontmost.
+true_ref = ctypes.c_void_p.in_dll(m.cf, "kCFBooleanTrue").value
+fk2 = m.FinderKeys()
+fk2.app = 1
+fk2._attr = lambda el, name: (0, true_ref) if name == "AXFrontmost" else (0, 2)
+fk2._role = lambda el: "AXList"
+real_release = m.cf.CFRelease
+m.cf.CFRelease = lambda ref: None
+fk2.launcher_open = lambda: False
+check("Finder file view focused -> remap", fk2.should_remap())
+fk2.launcher_open = lambda: True
+check("Spotlight over Finder -> no remap", not fk2.should_remap())
+m.cf.CFRelease = real_release
+# The real window-list check runs and, with no launcher open, says so quickly.
+start = time.perf_counter()
+check("launcher check: nothing open", m.FinderKeys().launcher_open() is False)
+check("launcher check is fast (<50 ms)", time.perf_counter() - start < 0.05)
+
 # Slow-tap cutoff: one timeout re-arms, a second within the window gives up.
 pg = m.PressGuard()
 pg.port = None

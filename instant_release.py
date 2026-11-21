@@ -25,7 +25,7 @@ import sys
 import threading
 import time
 
-__version__ = "1.15.0"
+__version__ = "1.16.0"
 
 log = logging.getLogger("instant_release")
 
@@ -95,6 +95,14 @@ class CGPoint(ctypes.Structure):
     _fields_ = [("x", ctypes.c_double), ("y", ctypes.c_double)]
 
 
+class CGSize(ctypes.Structure):
+    _fields_ = [("width", ctypes.c_double), ("height", ctypes.c_double)]
+
+
+class CGRect(ctypes.Structure):
+    _fields_ = [("origin", CGPoint), ("size", CGSize)]
+
+
 class MTPoint(ctypes.Structure):
     _fields_ = [("x", ctypes.c_float), ("y", ctypes.c_float)]
 
@@ -151,6 +159,14 @@ appservices.AXUIElementCopyAttributeValue.argtypes = [
 ]
 appservices.AXUIElementCopyAttributeValue.restype = ctypes.c_int
 appservices.AXUIElementSetMessagingTimeout.argtypes = [ctypes.c_void_p, ctypes.c_float]
+cg.CGWindowListCopyWindowInfo.argtypes = [ctypes.c_uint32, ctypes.c_uint32]
+cg.CGWindowListCopyWindowInfo.restype = ctypes.c_void_p
+cg.CGRectMakeWithDictionaryRepresentation.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+cg.CGRectMakeWithDictionaryRepresentation.restype = ctypes.c_bool
+cf.CFDictionaryGetValue.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+cf.CFDictionaryGetValue.restype = ctypes.c_void_p
+cf.CFNumberGetValue.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p]
+cf.CFNumberGetValue.restype = ctypes.c_bool
 cf.CFStringCreateWithCString.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32]
 cf.CFStringCreateWithCString.restype = ctypes.c_void_p
 cf.CFStringGetCString.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_long, ctypes.c_uint32]
@@ -265,6 +281,16 @@ FINDER_FILE_VIEW_ROLES = ("AXList", "AXOutline", "AXBrowser", "AXTable")
 # is frontmost with a file view focused is polled on a background thread this
 # often; the callback only reads the result.
 FINDER_POLL_SECONDS = 0.1
+# Launcher panels that take the keyboard while Finder stays frontmost (and its
+# file view stays "focused" inside Finder). macOS won't say which app has
+# keyboard focus (the system-wide query fails), so the keys are left alone
+# whenever one of these apps has a panel on screen. Names are window owner
+# names; on macOS 26, Cmd+Space opens a panel owned by "Siri".
+LAUNCHER_PANEL_OWNERS = ("Spotlight", "Siri", "Raycast", "Alfred")
+LAUNCHER_PANEL_MIN_HEIGHT = 40  # skips their menu bar icons
+kCGWindowListOptionOnScreenOnly = 1
+kCGWindowListExcludeDesktopElements = 16
+kCFNumberSInt32Type = 3
 # If macOS reports the tap as too slow this many times within the window, the
 # script stops intercepting keys (and then clicks) instead of re-arming it, so
 # it can never make the keyboard or trackpad laggy.
@@ -897,6 +923,44 @@ class FinderKeys:
         appservices.AXUIElementSetMessagingTimeout(self.app, 0.1)
         return self.app
 
+    def _cfstring_value(self, ref):
+        if not ref or cf.CFGetTypeID(ref) != cf.CFStringGetTypeID():
+            return None
+        buf = ctypes.create_string_buffer(256)
+        if not cf.CFStringGetCString(ref, buf, 256, kCFStringEncodingUTF8):
+            return None
+        return buf.value.decode(errors="replace")
+
+    def launcher_open(self):
+        """True while Spotlight, Raycast, Alfred or a similar panel is on
+        screen above normal windows."""
+        windows = cg.CGWindowListCopyWindowInfo(
+            kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, 0
+        )
+        if not windows:
+            return False
+        try:
+            for i in range(cf.CFArrayGetCount(windows)):
+                info = cf.CFArrayGetValueAtIndex(windows, i)
+                owner = self._cfstring_value(cf.CFDictionaryGetValue(info, self._cfstr("kCGWindowOwnerName")))
+                if owner not in LAUNCHER_PANEL_OWNERS:
+                    continue
+                layer = ctypes.c_int(0)
+                ref = cf.CFDictionaryGetValue(info, self._cfstr("kCGWindowLayer"))
+                if ref:
+                    cf.CFNumberGetValue(ref, kCFNumberSInt32Type, ctypes.byref(layer))
+                if layer.value == 0:
+                    continue  # an ordinary app window, e.g. Raycast settings
+                rect = CGRect()
+                ref = cf.CFDictionaryGetValue(info, self._cfstr("kCGWindowBounds"))
+                if ref and cg.CGRectMakeWithDictionaryRepresentation(ref, ctypes.byref(rect)):
+                    if rect.size.height < LAUNCHER_PANEL_MIN_HEIGHT:
+                        continue
+                return True
+            return False
+        finally:
+            cf.CFRelease(windows)
+
     def should_remap(self):
         app = self._finder()
         if app is None:
@@ -910,6 +974,8 @@ class FinderKeys:
             cf.CFRelease(front)
         if not is_front:
             return False
+        if self.launcher_open():
+            return False  # Spotlight or another panel has the keyboard
         err, focused = self._attr(app, "AXFocusedUIElement")
         if err != 0 or not focused:
             return False

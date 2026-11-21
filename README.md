@@ -78,7 +78,7 @@ Now tap something. It should click instantly.
 
 ## Finder keys, Windows style
 
-In Finder, **Return opens** the selected folder or file (it sends ⌘↓) and **Delete / Backspace goes back** (⌘[), like Windows Explorer. This only happens when Finder is frontmost, no modifier key is held, and keyboard focus is on a file view, so renaming a file (Return confirms, Delete deletes a character), the search box, dialogs and ⌘Delete (Move to Trash) all behave as normal. To turn it off, set `FINDER_WINDOWS_KEYS = False` at the top of the script and run `./install.sh`.
+In Finder, **Return opens** the selected folder or file (it sends ⌘↓) and **Delete / Backspace goes back** (⌘[), like Windows Explorer. This only happens when Finder is frontmost, no modifier key is held, and keyboard focus is on a Finder file view (not Spotlight, Raycast or another panel opened over Finder), so renaming a file (Return confirms, Delete deletes a character), the search box, dialogs and ⌘Delete (Move to Trash) all behave as normal. To turn it off, set `FINDER_WINDOWS_KEYS = False` at the top of the script and run `./install.sh`.
 
 ## Everyday commands
 
