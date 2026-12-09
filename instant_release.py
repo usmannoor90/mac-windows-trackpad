@@ -25,7 +25,7 @@ import sys
 import threading
 import time
 
-__version__ = "1.16.0"
+__version__ = "1.17.0"
 
 log = logging.getLogger("instant_release")
 
@@ -243,6 +243,8 @@ kCGEventLeftMouseUp = 2
 kCGEventRightMouseDown = 3
 kCGEventRightMouseUp = 4
 kCGEventLeftMouseDragged = 6
+kCGEventMouseMoved = 5
+kCGEventScrollWheel = 22
 kCGEventKeyDown = 10
 kCGMouseButtonLeft = 0
 kCGMouseButtonRight = 1
@@ -303,6 +305,13 @@ PRESS_GUARD_RETRY_SECONDS = 600.0
 # recreated this many times in a row, the script exits and launchd
 # (KeepAlive) starts a fresh copy a few seconds later.
 TAP_RECREATE_FAILURES_BEFORE_RESTART = 3
+# After wake macOS sometimes resets the trackpad again a few seconds after we
+# reattached, leaving us on a dead handle: no frames, no taps, no error. If the
+# cursor moves or scrolls (HID: real hardware input) but no frame has arrived
+# for this long, reattach. An external mouse also moves the cursor without
+# frames, so repeat reattaches back off up to REATTACH_MAX_BACKOFF.
+NO_FRAMES_REATTACH_SECONDS = 3.0
+REATTACH_MAX_BACKOFF = 600.0
 # While a finger is on the pad the trackpad reports ~125 frames a second. If
 # they stop mid-touch (a system dialog grabbed input, the device reset), the
 # lift will never arrive: after this long the touch is ended and any drag
@@ -623,7 +632,11 @@ def boost_current_thread():
         pass
 
 
+last_frame_any = [0.0]  # time.monotonic() of the latest frame from any device
+
+
 def _touch_callback(device, fingers_ptr, n_fingers, timestamp, frame):
+    last_frame_any[0] = time.monotonic()
     try:
         boost_current_thread()
         with state_lock:
@@ -842,6 +855,10 @@ def end_stale_touches():
                 )
                 g.reset()
                 g.forget_taps()
+                reattach_requested[0] = True  # frames died mid-touch: handle is suspect
+
+
+reattach_requested = [False]
 
 
 def _watchdog():
@@ -1122,6 +1139,42 @@ class PressGuard:
         return event
 
 
+def seconds_since_pointer_input():
+    """Seconds since real (hardware) cursor movement or scrolling."""
+    return min(
+        cg.CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateHIDSystemState, t)
+        for t in (kCGEventMouseMoved, kCGEventScrollWheel)
+    )
+
+
+def needs_reattach(mono, next_reattach):
+    """Why the trackpad handle looks dead, or None if it looks fine."""
+    if reattach_requested[0]:
+        return "touch data stopped mid-touch"
+    if (
+        mono - last_frame_any[0] > NO_FRAMES_REATTACH_SECONDS
+        and mono >= next_reattach
+        and seconds_since_pointer_input() < 0.5
+    ):
+        return "no touch data from the trackpad while the cursor moves"
+    return None
+
+
+def trusted_in_fresh_process():
+    """AXIsProcessTrusted can keep a stale answer for the life of a process
+    (seen at login: denied for 11 minutes although granted). A child process
+    asks macOS anew."""
+    code = (
+        "import ctypes;a=ctypes.CDLL('/System/Library/Frameworks/"
+        "ApplicationServices.framework/ApplicationServices');"
+        "raise SystemExit(0 if a.AXIsProcessTrusted() else 1)"
+    )
+    try:
+        return subprocess.run([sys.executable, "-c", code], timeout=10).returncode == 0
+    except Exception:
+        return False
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.strip().splitlines()[0])
     parser.add_argument("--debug", action="store_true", help="log every gesture")
@@ -1171,6 +1224,9 @@ def main():
     # one-second ticks means we just woke up and the device handles are stale.
     last_tick = time.time()
     last_mono = time.monotonic()
+    reattach_backoff = 30.0
+    next_reattach = 0.0
+    next_trust_check = time.monotonic() + 10
     while True:
         time.sleep(1)
         now = time.time()
@@ -1187,6 +1243,21 @@ def main():
             start_devices()
         elif not active_devices:
             start_devices()
+        elif needs_reattach(mono, next_reattach):
+            log.warning("%s; reattaching", needs_reattach(mono, next_reattach))
+            reattach_requested[0] = False
+            start_devices()
+            last_frame_any[0] = time.monotonic()
+            next_reattach = time.monotonic() + reattach_backoff
+            reattach_backoff = min(reattach_backoff * 2, REATTACH_MAX_BACKOFF)
+        if mono - last_frame_any[0] < 1.0:
+            reattach_backoff = 30.0  # frames flow: the handle is healthy
+        if mono >= next_trust_check and not accessibility_trusted():
+            next_trust_check = mono + 10
+            if trusted_in_fresh_process():
+                log.warning("Accessibility is granted but this process can't see it; restarting")
+                stop_devices()
+                sys.exit(75)  # launchd KeepAlive starts a fresh process
         if press_guard.failed:
             press_guard.recover()
         if (

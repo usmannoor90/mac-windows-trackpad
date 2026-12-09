@@ -145,6 +145,21 @@ g.last_frame_mono = time.monotonic() - 2.0
 m.end_stale_touches()
 check("stale drag released (button up posted)", not g.is_dragging and not g.touching and posted == [m.kCGEventLeftMouseUp])
 
+# Dead-handle detection.
+mono = time.monotonic()
+m.reattach_requested[0] = False
+m.last_frame_any[0] = mono
+m.seconds_since_pointer_input = lambda: 0.1
+check("frames flowing = no reattach", m.needs_reattach(mono, 0) is None)
+m.last_frame_any[0] = mono - 5
+check("cursor moving, no frames = reattach", m.needs_reattach(mono, 0) is not None)
+check("backoff respected", m.needs_reattach(mono, mono + 30) is None)
+m.seconds_since_pointer_input = lambda: 60
+check("idle, no frames = no reattach", m.needs_reattach(mono, 0) is None)
+m.reattach_requested[0] = True
+check("frames died mid-touch = reattach", m.needs_reattach(mono, mono + 30) is not None)
+m.reattach_requested[0] = False
+
 print()
 if failures:
     print("%d FAILED: %s" % (len(failures), ", ".join(failures)))
