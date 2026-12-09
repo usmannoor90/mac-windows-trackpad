@@ -25,7 +25,7 @@ import sys
 import threading
 import time
 
-__version__ = "1.17.0"
+__version__ = "1.21.0"
 
 log = logging.getLogger("instant_release")
 
@@ -312,6 +312,11 @@ TAP_RECREATE_FAILURES_BEFORE_RESTART = 3
 # frames, so repeat reattaches back off up to REATTACH_MAX_BACKOFF.
 NO_FRAMES_REATTACH_SECONDS = 3.0
 REATTACH_MAX_BACKOFF = 600.0
+# The press guard's event tap sees every left-button down, our own included.
+# If this many of our clicks in a row never pass through it, macOS is
+# dropping what we post (seen in the wild: taps dead, process alive, fixed by
+# a restart), so the script exits and launchd starts a fresh copy.
+MISSED_POSTS_BEFORE_RESTART = 2
 # While a finger is on the pad the trackpad reports ~125 frames a second. If
 # they stop mid-touch (a system dialog grabbed input, the device reset), the
 # lift will never arrive: after this long the touch is ended and any drag
@@ -356,7 +361,25 @@ def post_mouse_event(
         cg.CGEventSetIntegerValueField(ev, kCGMouseEventDeltaX, round(delta[0]))
         cg.CGEventSetIntegerValueField(ev, kCGMouseEventDeltaY, round(delta[1]))
     cg.CGEventPost(kCGHIDEventTap, ev)
+    if event_type == kCGEventLeftMouseDown:
+        post_check["posted"] = time.monotonic()
     cf.CFRelease(ev)
+
+
+post_check = {"posted": 0.0, "seen": 0.0, "misses": 0}
+
+
+def posts_dropped(now):
+    """Called about once a second while the press guard tap is live. True once
+    MISSED_POSTS_BEFORE_RESTART of our clicks in a row never reached it."""
+    posted, seen = post_check["posted"], post_check["seen"]
+    if posted and now - posted > 0.5:
+        post_check["posted"] = 0.0
+        if seen >= posted and not post_check.get("verified"):
+            post_check["verified"] = True
+            log.info("click path verified: macOS receives the clicks this script posts")
+        post_check["misses"] = 0 if seen >= posted else post_check["misses"] + 1
+    return post_check["misses"] >= MISSED_POSTS_BEFORE_RESTART
 
 
 def physical_button_down():
@@ -1123,6 +1146,8 @@ class PressGuard:
             if event_type in (kCGEventKeyDown, kCGEventKeyUp):
                 return self.finder_keys.handle(event_type, event) if self.finder_keys else event
             if cg.CGEventGetIntegerValueField(event, kCGEventSourceUserData) == SYNTHETIC_TAG:
+                if event_type == kCGEventLeftMouseDown:
+                    post_check["seen"] = time.monotonic()
                 return event  # one of ours
             if event_type == kCGEventLeftMouseDown:
                 if any_drag_active():
@@ -1252,6 +1277,12 @@ def main():
             reattach_backoff = min(reattach_backoff * 2, REATTACH_MAX_BACKOFF)
         if mono - last_frame_any[0] < 1.0:
             reattach_backoff = 30.0  # frames flow: the handle is healthy
+        if press_guard.port is not None and posts_dropped(mono):
+            log.warning("macOS is dropping the clicks this script posts; restarting")
+            stop_devices()
+            sys.exit(75)  # launchd KeepAlive starts a fresh process
+        elif press_guard.port is None:
+            post_check["posted"] = 0.0  # can't verify without the tap
         if mono >= next_trust_check and not accessibility_trusted():
             next_trust_check = mono + 10
             if trusted_in_fresh_process():

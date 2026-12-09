@@ -160,6 +160,21 @@ m.reattach_requested[0] = True
 check("frames died mid-touch = reattach", m.needs_reattach(mono, mono + 30) is not None)
 m.reattach_requested[0] = False
 
+# Dropped-post detection.
+pc = m.post_check
+pc.update(posted=0.0, seen=0.0, misses=0)
+t0 = time.monotonic()
+pc.update(posted=t0, seen=t0 + 0.01)
+check("click seen by the tap = fine", not m.posts_dropped(t0 + 1) and pc["misses"] == 0)
+pc["posted"] = t0 + 2
+check("one missed click = not yet", not m.posts_dropped(t0 + 3) and pc["misses"] == 1)
+pc["posted"] = t0 + 4
+check("two missed in a row = restart", m.posts_dropped(t0 + 5))
+pc.update(posted=t0 + 6, seen=t0 + 6.01, misses=1)
+check("a seen click resets the count", not m.posts_dropped(t0 + 7) and pc["misses"] == 0)
+pc.update(posted=t0 + 8)
+check("not judged before 0.5 s", not m.posts_dropped(t0 + 8.2) and pc["posted"] == t0 + 8)
+
 print()
 if failures:
     print("%d FAILED: %s" % (len(failures), ", ".join(failures)))
