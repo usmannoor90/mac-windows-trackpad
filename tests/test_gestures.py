@@ -229,8 +229,27 @@ def blip_during_drag(g):
 
 case("phantom contact during a drag does not end it", blip_during_drag, TAP + DRAG)
 
+# Screenshot area selection: the first tap's click is held so it can't end
+# the selection before a tap-tap-drag.
+import time as _time  # noqa: E402
+
+m.screenshot_active = lambda: True
+case("screenshot: tap-tap-drag = drag only, no first click",
+     lambda g: (frames(g, 1, 0.08), gap(0.1), frames(g, 1, 0.4, move=(80, 0), travel=0.2)), DRAG)
+
+
+def held_then_flushed(g):
+    frames(g, 1, 0.08)
+    _time.sleep(m.DRAG_ARM_WINDOW + 0.1)  # the hold timer runs on real time
+
+
+case("screenshot: single tap clicks after the hold", held_then_flushed, TAP)
+case("screenshot: double tap = double-click",
+     lambda g: (frames(g, 1, 0.08), gap(0.1), frames(g, 1, 0.08)), TAP + [("Ldown", 2), ("Lup", 2)])
+m.screenshot_active = lambda: False
+
 print()
 if failures:
     print("%d FAILED: %s" % (len(failures), ", ".join(failures)))
     sys.exit(1)
-print("All %d gesture tests passed." % 33)
+print("All %d gesture tests passed." % 36)

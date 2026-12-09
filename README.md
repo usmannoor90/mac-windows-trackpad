@@ -56,6 +56,7 @@ Now tap something. It should click instantly.
 | Hold ⌘ / ⇧ / ⌥ / ⌃ while tapping | Same as ⌘-click, ⇧-click, and so on (for example, ⌘-tap opens a link in a new tab) |
 | Tap, then put your finger back down **right away** (within 0.14 s, a quick tap-tap rhythm) and slide | Drag. Lifting your finger drops it immediately |
 | Press the trackpad down and move | Drag, handled by macOS, also released instantly |
+| Tap-tap-drag while taking a screenshot (⌘⇧4 / ⌘⇧5 area selection) | Selects the area. While the screenshot tool is open, a single tap's click waits 0.14 s so it can't end the selection before your drag; everywhere else taps stay instant |
 | Tap, then touch again a little later (0.17 s or more) and move | Just moves the cursor. Nothing is dragged, so tapping a chess piece or a tab and then moving the cursor is always safe |
 | Two-finger quick tap | Right-click |
 | Two-finger scroll, pinch, swipes | Unchanged, handled by macOS |

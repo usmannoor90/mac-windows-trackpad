@@ -25,7 +25,7 @@ import sys
 import threading
 import time
 
-__version__ = "1.17.0"
+__version__ = "1.18.0"
 
 log = logging.getLogger("instant_release")
 
@@ -312,6 +312,11 @@ TAP_RECREATE_FAILURES_BEFORE_RESTART = 3
 # frames, so repeat reattaches back off up to REATTACH_MAX_BACKOFF.
 NO_FRAMES_REATTACH_SECONDS = 3.0
 REATTACH_MAX_BACKOFF = 600.0
+# Screenshot area selection (Cmd+Shift+4/5) ends on any click, so the first
+# tap of a tap-tap-drag would end it before the drag. While a screenshot
+# process runs, a single tap's click is held for DRAG_ARM_WINDOW: if the
+# finger comes back down it becomes the drag and the click is dropped.
+SCREENSHOT_PROCESSES = {b"screencaptureui", b"screencapture"}
 # While a finger is on the pad the trackpad reports ~125 frames a second. If
 # they stop mid-touch (a system dialog grabbed input, the device reset), the
 # lift will never arrive: after this long the touch is ended and any drag
@@ -357,6 +362,22 @@ def post_mouse_event(
         cg.CGEventSetIntegerValueField(ev, kCGMouseEventDeltaY, round(delta[1]))
     cg.CGEventPost(kCGHIDEventTap, ev)
     cf.CFRelease(ev)
+
+
+_libproc = ctypes.CDLL("/usr/lib/libproc.dylib")
+_libproc.proc_listallpids.argtypes = [ctypes.c_void_p, ctypes.c_int]
+_libproc.proc_name.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32]
+
+
+def screenshot_active():
+    """True while a screenshot UI process runs (~1 ms, no subprocess)."""
+    pids = (ctypes.c_int * 8192)()
+    n = _libproc.proc_listallpids(pids, ctypes.sizeof(pids))
+    name = ctypes.create_string_buffer(64)
+    for i in range(max(n, 0)):
+        if _libproc.proc_name(pids[i], name, 64) > 0 and name.value in SCREENSHOT_PROCESSES:
+            return True
+    return False
 
 
 def physical_button_down():
@@ -413,6 +434,7 @@ class Gestures:
         self.is_dragging = False
         self.last_drag_pos = None
         self.last_frame_mono = 0.0  # time.monotonic() of the latest frame
+        self.held_click = None  # (pos, timer) of a single tap held in screenshot mode
         self.reset_touch()
 
     def reset_touch(self):
@@ -442,8 +464,27 @@ class Gestures:
             log.debug("drag released")
 
     def reset(self):
+        self.drop_held_click()
         self.release_drag()
         self.reset_touch()
+
+    def drop_held_click(self):
+        if self.held_click:
+            self.held_click[1].cancel()
+            self.held_click = None
+
+    def flush_held_click(self):
+        """Post the held single click now (it was a plain tap after all)."""
+        if self.held_click:
+            pos = self.held_click[0]
+            self.drop_held_click()
+            post_mouse_event(kCGEventLeftMouseDown, pos, click_state=1)
+            post_mouse_event(kCGEventLeftMouseUp, pos, click_state=1)
+
+    def _held_click_timeout(self):
+        with state_lock:
+            if not self.touching:  # a new touch decides it instead
+                self.flush_held_click()
 
     def on_frame(self, fingers_ptr, n_fingers, now=None):
         # `now` is the trackpad's own frame timestamp (seconds, 125 Hz). Using
@@ -517,6 +558,7 @@ class Gestures:
         if n_fingers > 1:
             # Scroll / multi-finger gesture: cancel any tap-drag in progress.
             self.last_multitouch_time = now
+            self.flush_held_click()
             self.release_drag()
             self.drag_start_pos = None
             self.forget_taps()
@@ -532,6 +574,7 @@ class Gestures:
                 ):
                     self.is_dragging = True
                     self.last_drag_pos = self.drag_start_pos
+                    self.drop_held_click()  # the held tap was the start of this drag
                     post_mouse_event(kCGEventLeftMouseDown, self.drag_start_pos)
                     log.debug("drag started (%.0f ms after landing)", elapsed * 1000)
             if self.is_dragging:
@@ -556,6 +599,7 @@ class Gestures:
         cur = get_cursor_pos()
         duration = now - self.touch_start_time
         cursor_move = distance(cur, self.touch_start_pos) if self.touch_start_pos else 0.0
+        self.flush_held_click()  # this touch wasn't a drag: the held tap was a click
 
         if self.is_dragging:
             # The whole point: release the instant the last finger lifts.
@@ -582,8 +626,14 @@ class Gestures:
             else:
                 self.click_count = 1
                 pos = cur
-            post_mouse_event(kCGEventLeftMouseDown, pos, click_state=self.click_count)
-            post_mouse_event(kCGEventLeftMouseUp, pos, click_state=self.click_count)
+            if self.click_count == 1 and screenshot_active():
+                timer = threading.Timer(DRAG_ARM_WINDOW, self._held_click_timeout)
+                timer.daemon = True
+                self.held_click = (pos, timer)
+                timer.start()
+            else:
+                post_mouse_event(kCGEventLeftMouseDown, pos, click_state=self.click_count)
+                post_mouse_event(kCGEventLeftMouseUp, pos, click_state=self.click_count)
             self.last_tap_up_time = now
             self.last_tap_pos = pos
             log.debug("tap x%d (%.0f ms)", self.click_count, duration * 1000)
