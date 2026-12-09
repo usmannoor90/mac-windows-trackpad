@@ -25,7 +25,7 @@ import sys
 import threading
 import time
 
-__version__ = "1.19.0"
+__version__ = "1.17.0"
 
 log = logging.getLogger("instant_release")
 
@@ -312,14 +312,6 @@ TAP_RECREATE_FAILURES_BEFORE_RESTART = 3
 # frames, so repeat reattaches back off up to REATTACH_MAX_BACKOFF.
 NO_FRAMES_REATTACH_SECONDS = 3.0
 REATTACH_MAX_BACKOFF = 600.0
-# Area-selection overlays (macOS screenshots, capture/OCR/colour-picker tools)
-# end on any click, so the first tap of a tap-tap-drag would end them before
-# the drag. They show one window covering a whole display above normal
-# windows (macOS screenshot: layer 1498). While one is up, a single tap's
-# click is held for DRAG_ARM_WINDOW: if the finger comes back down it becomes
-# the drag and the click is dropped. Menu bar, Dock, notch utilities sit below
-# this layer or don't cover a full display.
-OVERLAY_MIN_LAYER = 100
 # While a finger is on the pad the trackpad reports ~125 frames a second. If
 # they stop mid-touch (a system dialog grabbed input, the device reset), the
 # lift will never arrive: after this long the touch is ended and any drag
@@ -365,66 +357,6 @@ def post_mouse_event(
         cg.CGEventSetIntegerValueField(ev, kCGMouseEventDeltaY, round(delta[1]))
     cg.CGEventPost(kCGHIDEventTap, ev)
     cf.CFRelease(ev)
-
-
-class CGRect(ctypes.Structure):
-    _fields_ = [("x", ctypes.c_double), ("y", ctypes.c_double),
-                ("w", ctypes.c_double), ("h", ctypes.c_double)]
-
-
-cg.CGWindowListCopyWindowInfo.argtypes = [ctypes.c_uint32, ctypes.c_uint32]
-cg.CGWindowListCopyWindowInfo.restype = ctypes.c_void_p
-cg.CGRectMakeWithDictionaryRepresentation.argtypes = [ctypes.c_void_p, ctypes.POINTER(CGRect)]
-cg.CGGetActiveDisplayList.argtypes = [ctypes.c_uint32, ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
-cg.CGDisplayBounds.argtypes = [ctypes.c_uint32]
-cg.CGDisplayBounds.restype = CGRect
-cf.CFArrayGetCount.argtypes = [ctypes.c_void_p]
-cf.CFArrayGetCount.restype = ctypes.c_long
-cf.CFArrayGetValueAtIndex.argtypes = [ctypes.c_void_p, ctypes.c_long]
-cf.CFArrayGetValueAtIndex.restype = ctypes.c_void_p
-cf.CFDictionaryGetValue.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
-cf.CFDictionaryGetValue.restype = ctypes.c_void_p
-cf.CFNumberGetValue.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p]
-_kWindowLayer = ctypes.c_void_p.in_dll(cg, "kCGWindowLayer")
-_kWindowBounds = ctypes.c_void_p.in_dll(cg, "kCGWindowBounds")
-kCGWindowListOnScreenOnly = 1
-kCGWindowListExcludeDesktopElements = 16
-kCFNumberIntType = 9
-
-
-def selection_overlay_active():
-    """True while a window above normal ones covers a whole display, i.e. an
-    area-selection overlay is up. One window-server query (~1-3 ms)."""
-    ids = (ctypes.c_uint32 * 16)()
-    count = ctypes.c_uint32()
-    cg.CGGetActiveDisplayList(16, ids, ctypes.byref(count))
-    displays = [cg.CGDisplayBounds(ids[i]) for i in range(count.value)]
-    windows = cg.CGWindowListCopyWindowInfo(
-        kCGWindowListOnScreenOnly | kCGWindowListExcludeDesktopElements, 0
-    )
-    if not windows:
-        return False
-    try:
-        layer = ctypes.c_int()
-        rect = CGRect()
-        for i in range(cf.CFArrayGetCount(windows)):
-            info = cf.CFArrayGetValueAtIndex(windows, i)
-            num = cf.CFDictionaryGetValue(info, _kWindowLayer)
-            if not num or not cf.CFNumberGetValue(num, kCFNumberIntType, ctypes.byref(layer)):
-                continue
-            if layer.value < OVERLAY_MIN_LAYER:
-                break  # listed front to back: everything after is lower
-            if layer.value > 2000:
-                continue  # the window server's own (cursor) and notch utilities
-            bounds = cf.CFDictionaryGetValue(info, _kWindowBounds)
-            if not bounds or not cg.CGRectMakeWithDictionaryRepresentation(bounds, ctypes.byref(rect)):
-                continue
-            for d in displays:
-                if rect.x <= d.x and rect.y <= d.y and rect.x + rect.w >= d.x + d.w and rect.y + rect.h >= d.y + d.h:
-                    return True
-        return False
-    finally:
-        cf.CFRelease(windows)
 
 
 def physical_button_down():
@@ -481,7 +413,6 @@ class Gestures:
         self.is_dragging = False
         self.last_drag_pos = None
         self.last_frame_mono = 0.0  # time.monotonic() of the latest frame
-        self.held_click = None  # (pos, timer) of a single tap held in screenshot mode
         self.reset_touch()
 
     def reset_touch(self):
@@ -511,27 +442,8 @@ class Gestures:
             log.debug("drag released")
 
     def reset(self):
-        self.drop_held_click()
         self.release_drag()
         self.reset_touch()
-
-    def drop_held_click(self):
-        if self.held_click:
-            self.held_click[1].cancel()
-            self.held_click = None
-
-    def flush_held_click(self):
-        """Post the held single click now (it was a plain tap after all)."""
-        if self.held_click:
-            pos = self.held_click[0]
-            self.drop_held_click()
-            post_mouse_event(kCGEventLeftMouseDown, pos, click_state=1)
-            post_mouse_event(kCGEventLeftMouseUp, pos, click_state=1)
-
-    def _held_click_timeout(self):
-        with state_lock:
-            if not self.touching:  # a new touch decides it instead
-                self.flush_held_click()
 
     def on_frame(self, fingers_ptr, n_fingers, now=None):
         # `now` is the trackpad's own frame timestamp (seconds, 125 Hz). Using
@@ -605,7 +517,6 @@ class Gestures:
         if n_fingers > 1:
             # Scroll / multi-finger gesture: cancel any tap-drag in progress.
             self.last_multitouch_time = now
-            self.flush_held_click()
             self.release_drag()
             self.drag_start_pos = None
             self.forget_taps()
@@ -621,7 +532,6 @@ class Gestures:
                 ):
                     self.is_dragging = True
                     self.last_drag_pos = self.drag_start_pos
-                    self.drop_held_click()  # the held tap was the start of this drag
                     post_mouse_event(kCGEventLeftMouseDown, self.drag_start_pos)
                     log.debug("drag started (%.0f ms after landing)", elapsed * 1000)
             if self.is_dragging:
@@ -646,7 +556,6 @@ class Gestures:
         cur = get_cursor_pos()
         duration = now - self.touch_start_time
         cursor_move = distance(cur, self.touch_start_pos) if self.touch_start_pos else 0.0
-        self.flush_held_click()  # this touch wasn't a drag: the held tap was a click
 
         if self.is_dragging:
             # The whole point: release the instant the last finger lifts.
@@ -673,14 +582,8 @@ class Gestures:
             else:
                 self.click_count = 1
                 pos = cur
-            if self.click_count == 1 and selection_overlay_active():
-                timer = threading.Timer(DRAG_ARM_WINDOW, self._held_click_timeout)
-                timer.daemon = True
-                self.held_click = (pos, timer)
-                timer.start()
-            else:
-                post_mouse_event(kCGEventLeftMouseDown, pos, click_state=self.click_count)
-                post_mouse_event(kCGEventLeftMouseUp, pos, click_state=self.click_count)
+            post_mouse_event(kCGEventLeftMouseDown, pos, click_state=self.click_count)
+            post_mouse_event(kCGEventLeftMouseUp, pos, click_state=self.click_count)
             self.last_tap_up_time = now
             self.last_tap_pos = pos
             log.debug("tap x%d (%.0f ms)", self.click_count, duration * 1000)
