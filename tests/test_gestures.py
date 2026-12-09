@@ -233,7 +233,7 @@ case("phantom contact during a drag does not end it", blip_during_drag, TAP + DR
 # the selection before a tap-tap-drag.
 import time as _time  # noqa: E402
 
-m.screenshot_active = lambda: True
+m.selection_overlay_active = lambda: True
 case("screenshot: tap-tap-drag = drag only, no first click",
      lambda g: (frames(g, 1, 0.08), gap(0.1), frames(g, 1, 0.4, move=(80, 0), travel=0.2)), DRAG)
 
@@ -246,7 +246,7 @@ def held_then_flushed(g):
 case("screenshot: single tap clicks after the hold", held_then_flushed, TAP)
 case("screenshot: double tap = double-click",
      lambda g: (frames(g, 1, 0.08), gap(0.1), frames(g, 1, 0.08)), TAP + [("Ldown", 2), ("Lup", 2)])
-m.screenshot_active = lambda: False
+m.selection_overlay_active = lambda: False
 
 print()
 if failures:

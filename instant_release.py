@@ -25,7 +25,7 @@ import sys
 import threading
 import time
 
-__version__ = "1.18.0"
+__version__ = "1.19.0"
 
 log = logging.getLogger("instant_release")
 
@@ -312,11 +312,14 @@ TAP_RECREATE_FAILURES_BEFORE_RESTART = 3
 # frames, so repeat reattaches back off up to REATTACH_MAX_BACKOFF.
 NO_FRAMES_REATTACH_SECONDS = 3.0
 REATTACH_MAX_BACKOFF = 600.0
-# Screenshot area selection (Cmd+Shift+4/5) ends on any click, so the first
-# tap of a tap-tap-drag would end it before the drag. While a screenshot
-# process runs, a single tap's click is held for DRAG_ARM_WINDOW: if the
-# finger comes back down it becomes the drag and the click is dropped.
-SCREENSHOT_PROCESSES = {b"screencaptureui", b"screencapture"}
+# Area-selection overlays (macOS screenshots, capture/OCR/colour-picker tools)
+# end on any click, so the first tap of a tap-tap-drag would end them before
+# the drag. They show one window covering a whole display above normal
+# windows (macOS screenshot: layer 1498). While one is up, a single tap's
+# click is held for DRAG_ARM_WINDOW: if the finger comes back down it becomes
+# the drag and the click is dropped. Menu bar, Dock, notch utilities sit below
+# this layer or don't cover a full display.
+OVERLAY_MIN_LAYER = 100
 # While a finger is on the pad the trackpad reports ~125 frames a second. If
 # they stop mid-touch (a system dialog grabbed input, the device reset), the
 # lift will never arrive: after this long the touch is ended and any drag
@@ -364,20 +367,64 @@ def post_mouse_event(
     cf.CFRelease(ev)
 
 
-_libproc = ctypes.CDLL("/usr/lib/libproc.dylib")
-_libproc.proc_listallpids.argtypes = [ctypes.c_void_p, ctypes.c_int]
-_libproc.proc_name.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32]
+class CGRect(ctypes.Structure):
+    _fields_ = [("x", ctypes.c_double), ("y", ctypes.c_double),
+                ("w", ctypes.c_double), ("h", ctypes.c_double)]
 
 
-def screenshot_active():
-    """True while a screenshot UI process runs (~1 ms, no subprocess)."""
-    pids = (ctypes.c_int * 8192)()
-    n = _libproc.proc_listallpids(pids, ctypes.sizeof(pids))
-    name = ctypes.create_string_buffer(64)
-    for i in range(max(n, 0)):
-        if _libproc.proc_name(pids[i], name, 64) > 0 and name.value in SCREENSHOT_PROCESSES:
-            return True
-    return False
+cg.CGWindowListCopyWindowInfo.argtypes = [ctypes.c_uint32, ctypes.c_uint32]
+cg.CGWindowListCopyWindowInfo.restype = ctypes.c_void_p
+cg.CGRectMakeWithDictionaryRepresentation.argtypes = [ctypes.c_void_p, ctypes.POINTER(CGRect)]
+cg.CGGetActiveDisplayList.argtypes = [ctypes.c_uint32, ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+cg.CGDisplayBounds.argtypes = [ctypes.c_uint32]
+cg.CGDisplayBounds.restype = CGRect
+cf.CFArrayGetCount.argtypes = [ctypes.c_void_p]
+cf.CFArrayGetCount.restype = ctypes.c_long
+cf.CFArrayGetValueAtIndex.argtypes = [ctypes.c_void_p, ctypes.c_long]
+cf.CFArrayGetValueAtIndex.restype = ctypes.c_void_p
+cf.CFDictionaryGetValue.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+cf.CFDictionaryGetValue.restype = ctypes.c_void_p
+cf.CFNumberGetValue.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p]
+_kWindowLayer = ctypes.c_void_p.in_dll(cg, "kCGWindowLayer")
+_kWindowBounds = ctypes.c_void_p.in_dll(cg, "kCGWindowBounds")
+kCGWindowListOnScreenOnly = 1
+kCGWindowListExcludeDesktopElements = 16
+kCFNumberIntType = 9
+
+
+def selection_overlay_active():
+    """True while a window above normal ones covers a whole display, i.e. an
+    area-selection overlay is up. One window-server query (~1-3 ms)."""
+    ids = (ctypes.c_uint32 * 16)()
+    count = ctypes.c_uint32()
+    cg.CGGetActiveDisplayList(16, ids, ctypes.byref(count))
+    displays = [cg.CGDisplayBounds(ids[i]) for i in range(count.value)]
+    windows = cg.CGWindowListCopyWindowInfo(
+        kCGWindowListOnScreenOnly | kCGWindowListExcludeDesktopElements, 0
+    )
+    if not windows:
+        return False
+    try:
+        layer = ctypes.c_int()
+        rect = CGRect()
+        for i in range(cf.CFArrayGetCount(windows)):
+            info = cf.CFArrayGetValueAtIndex(windows, i)
+            num = cf.CFDictionaryGetValue(info, _kWindowLayer)
+            if not num or not cf.CFNumberGetValue(num, kCFNumberIntType, ctypes.byref(layer)):
+                continue
+            if layer.value < OVERLAY_MIN_LAYER:
+                break  # listed front to back: everything after is lower
+            if layer.value > 2000:
+                continue  # the window server's own (cursor) and notch utilities
+            bounds = cf.CFDictionaryGetValue(info, _kWindowBounds)
+            if not bounds or not cg.CGRectMakeWithDictionaryRepresentation(bounds, ctypes.byref(rect)):
+                continue
+            for d in displays:
+                if rect.x <= d.x and rect.y <= d.y and rect.x + rect.w >= d.x + d.w and rect.y + rect.h >= d.y + d.h:
+                    return True
+        return False
+    finally:
+        cf.CFRelease(windows)
 
 
 def physical_button_down():
@@ -626,7 +673,7 @@ class Gestures:
             else:
                 self.click_count = 1
                 pos = cur
-            if self.click_count == 1 and screenshot_active():
+            if self.click_count == 1 and selection_overlay_active():
                 timer = threading.Timer(DRAG_ARM_WINDOW, self._held_click_timeout)
                 timer.daemon = True
                 self.held_click = (pos, timer)
