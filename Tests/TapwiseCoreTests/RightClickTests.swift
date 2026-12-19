@@ -467,6 +467,17 @@ import Testing
         #expect(cut(root + "com~apple~CloudDocs/Documents"))
     }
 
+    /// ⌘X in Finder never asks rcRequestAllowed, so the move itself must refuse them too.
+    @Test func appFoldersInICloudCannotBeMoved() throws {
+        let home = try tempDir().resolvingSymlinksInPath(), to = try tempDir()
+        let docs = home.appendingPathComponent("Library/Mobile Documents/com~apple~TextEdit/Documents")
+        try FileManager.default.createDirectory(at: docs, withIntermediateDirectories: true)
+        try Data().write(to: docs.appendingPathComponent("a.rtf"))
+        #expect(rcMove([docs], into: to, home: home.path).failed.count == 1)
+        #expect(FileManager.default.fileExists(atPath: docs.path))
+        #expect(rcMove([docs.appendingPathComponent("a.rtf")], into: to, home: home.path).moved.count == 1, "files in it still move")
+    }
+
     @MainActor @Test func menuItemsCallTheirTarget() {
         final class Handler: NSObject, RCMenuHandler {
             func newFile(_ s: AnyObject?) {}; func newFolder(_ s: AnyObject?) {}; func copyPath(_ s: AnyObject?) {}

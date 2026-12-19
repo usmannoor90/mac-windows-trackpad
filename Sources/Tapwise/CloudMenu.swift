@@ -16,6 +16,7 @@ final class CloudMenu: NSObject, RCMenuHandler {
     private var swallowing = false
     // Set on the main thread, read by the tap.
     private var menuOpen = false
+    private var enabled = false
     // Main thread only: what the open menu acts on.
     private var spot: FinderSpot?
     private var point = CGPoint.zero
@@ -38,6 +39,10 @@ final class CloudMenu: NSObject, RCMenuHandler {
             return
         }
         self.port = port
+        enabled = RCStore.load().enabled
+        DistributedNotificationCenter.default().addObserver(forName: .init(RCNames.settingsChanged), object: nil, queue: .main) { [weak self] _ in
+            self?.enabled = RCStore.load().enabled
+        }
         let t = Thread {
             CFRunLoopAddSource(CFRunLoopGetCurrent(), CFMachPortCreateRunLoopSource(nil, port, 0), .commonModes)
             CFRunLoopRun()
@@ -60,7 +65,7 @@ final class CloudMenu: NSObject, RCMenuHandler {
         }
         swallowing = false
         // With a key held (⌥ changes Finder's items) the click is Finder's.
-        guard !menuOpen, event.flags.intersection([.maskCommand, .maskAlternate, .maskControl, .maskShift]).isEmpty,
+        guard enabled, !menuOpen, event.flags.intersection([.maskCommand, .maskAlternate, .maskControl, .maskShift]).isEmpty,
               let front = NSWorkspace.shared.frontmostApplication, front.bundleIdentifier == "com.apple.finder",
               let spot = finderSpot(at: event.location, finder: front.processIdentifier, home: home) else { return true }
         swallowing = true
@@ -78,7 +83,7 @@ final class CloudMenu: NSObject, RCMenuHandler {
         guard let menu = rcBuildMenu(settings, selected: spot.selected, cutCount: CutBoard.shared.items.count,
                                      showingHidden: RightClickActions.shared.showingHidden, openCheck: openCheck, target: self) else {
             menuOpen = false
-            return finderMenu(nil)  // switched off, or nothing to show here
+            return finderMenu(nil)  // nothing to show here
         }
         if spot.selected.contains(where: { rcIsCloudAppFolder($0.path, home: home) }) {
             menu.items.removeAll { $0.action == #selector(RCMenuHandler.cut(_:)) }

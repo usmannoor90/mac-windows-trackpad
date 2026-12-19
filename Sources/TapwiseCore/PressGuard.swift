@@ -9,7 +9,6 @@ let KEY_RETURN: Int64 = 36
 let KEY_DELETE: Int64 = 51  // the Mac "delete" key = Backspace
 let KEY_DOWN_ARROW: Int64 = 125
 let KEY_LEFT_BRACKET: Int64 = 33
-let FINDER_KEY_MAP: [Int64: Int64] = [KEY_RETURN: KEY_DOWN_ARROW, KEY_DELETE: KEY_LEFT_BRACKET]  // + Command
 let KEY_X: Int64 = 7, KEY_C: Int64 = 8, KEY_V: Int64 = 9  // ANSI positions
 // AXDesktop: the Desktop, an AXGroup told apart by its subrole.
 let FINDER_FILE_VIEW_ROLES: Set<String> = ["AXList", "AXOutline", "AXBrowser", "AXTable", "AXDesktop"]
@@ -55,6 +54,24 @@ public func cutClipboardStep(countAtCut: Int, count: Int, waited: Double, limit:
 public var cutPending = false
 /// Keycode of C in the current keyboard layout (the app keeps it current).
 public var copyKeycode: Int64 = KEY_C
+/// Keycode of [ in the current layout: Finder's Back is ⌘[. nil when [ needs
+/// another key held (German): Delete is then left alone.
+public var backKeycode: Int64? = KEY_LEFT_BRACKET
+
+/// The key that gives `c` with ⌘ held on a keyboard layout ('uchr' data). Urdu, Russian
+/// and others type their own letters without ⌘, and US ones with it.
+public func keycode(of c: Character, layout: Data, keyboardType: UInt32) -> Int64? {
+    layout.withUnsafeBytes { buf in
+        guard let keys = buf.baseAddress?.assumingMemoryBound(to: UCKeyboardLayout.self) else { return nil }
+        return (0..<UInt16(64)).first { code in  // the keypad, which has its own ".", comes after
+            var dead: UInt32 = 0, length = 0
+            var chars = [UniChar](repeating: 0, count: 4)
+            UCKeyTranslate(keys, code, UInt16(kUCKeyActionDown), 1, keyboardType,  // 1: ⌘ held
+                           OptionBits(kUCKeyTranslateNoDeadKeysBit), &dead, 4, &length, &chars)
+            return String(utf16CodeUnits: chars, count: length) == String(c)
+        }.map(Int64.init)
+    }
+}
 /// Called on the main thread after ⌘X became Copy, and after ⌘V became a move.
 public var finderCutHandler: ((CutRemap.Action) -> Void)?
 
@@ -209,7 +226,7 @@ final class FinderKeys {
         } else if let t = active[keycode] {
             target = t  // key repeat keeps the decision
         } else {
-            guard features.finderKeys, let t = FINDER_KEY_MAP[keycode],
+            guard features.finderKeys, let t = keycode == KEY_RETURN ? KEY_DOWN_ARROW : keycode == KEY_DELETE ? backKeycode : nil,
                   event.flags.intersection(MODIFIER_MASK).isEmpty,  // Cmd+Delete etc. untouched
                   remapNow else { return event }
             target = t

@@ -25,11 +25,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusItem.menu = menu
         updateIcon()
         Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.updateIcon() }
+        engine.beforeExit = { RightClickActions.shared.finishMoves() }
         engine.start()
         // killall sends SIGTERM, which skips applicationWillTerminate: let go of a
         // tap-drag's mouse button first, or it would stay down after we're gone.
         signal(SIGTERM, SIG_IGN)
-        Self.termSource.setEventHandler { [engine] in engine.shutdown(); exit(0) }
+        Self.termSource.setEventHandler { [engine] in engine.shutdown(); RightClickActions.shared.finishMoves(); exit(0) }
         Self.termSource.resume()
         RightClickActions.shared.start()
         CutBoard.shared.start()
@@ -61,10 +62,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return false
         }
         UserDefaults.standard.set(login, forKey: "loginAfterRename")
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/bin/sh")
-        p.arguments = ["-c", "sleep 1; /usr/bin/open \"$0\"", new.path]
-        try? p.run()
+        openAfterQuit(new)
         NSApp.terminate(nil)
         return true
     }
@@ -104,7 +102,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return false
     }
 
-    func applicationWillTerminate(_ note: Notification) { engine.shutdown() }
+    func applicationWillTerminate(_ note: Notification) {
+        engine.shutdown()
+        RightClickActions.shared.finishMoves()
+    }
 
     private func updateIcon() {
         let symbol = engine.paused ? "hand.raised.slash" : StatusInfo.needsAttention ? "exclamationmark.triangle" : "hand.tap"

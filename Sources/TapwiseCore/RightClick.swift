@@ -2,8 +2,7 @@ import AppKit
 import CryptoKit
 import UniformTypeIdentifiers
 
-/// Finder right-click menu: the pieces shared by the Finder extension and the
-/// app. See docs/superpowers/specs/2026-12-16-finder-right-click-design.md.
+/// Finder right-click menu: the pieces shared by the Finder extension and the app.
 
 public enum RCAction: String, Codable, CaseIterable, CodingKeyRepresentable {
     case newFile, newFolder, copyPath, copyName
@@ -383,8 +382,6 @@ public func rcParseExtensions(_ text: String) -> [String] {
 public enum RCFileType: String, Codable, CaseIterable {
     case txt, rtf, md, html, css, js, py, swift, sh
 
-    /// What a new file starts with: empty, except Rich Text, which needs a
-    /// header for TextEdit to open it as RTF.
     public var title: String {
         switch self {
         case .txt: return "Text (.txt)"
@@ -413,6 +410,8 @@ public enum RCFileType: String, Codable, CaseIterable {
         }
     }
 
+    /// What a new file starts with: empty, except Rich Text, which needs a
+    /// header for TextEdit to open it as RTF.
     public var initialContents: Data {
         self == .rtf ? Data(#"{\rtf1\ansi\deff0 }"#.utf8) : Data()
     }
@@ -521,9 +520,9 @@ public enum RCNames {
     public static let request = "io.github.usmannoor90.Tapwise.rc.request"
     public static let ready = "io.github.usmannoor90.Tapwise.rc.ready"
     public static let settingsChanged = "io.github.usmannoor90.Tapwise.rc.settingsChanged"
-    /// Tapwise to extension: how many items are cut (object: the count as text).
     /// Open in's option for "Choose App…": Tapwise asks which app.
     public static let chooseApp = "choose"
+    /// Tapwise to extension: how many items are cut (object: the count as text).
     public static let cutChanged = "io.github.usmannoor90.Tapwise.rc.cutChanged"
     /// Tapwise → extension: object "1" when Finder shows hidden files, "0" when not.
     public static let hiddenChanged = "io.github.usmannoor90.Tapwise.rc.hiddenChanged"
@@ -550,11 +549,12 @@ public func rcUniqueURL(in dir: URL, base: String, ext: String?, exists: (URL) -
 }
 
 public enum RCError: LocalizedError {
-    case notAFolder(String), intoItself(String), unsupported
+    case notAFolder(String), intoItself(String), appFolder, unsupported
     public var errorDescription: String? {
         switch self {
         case .notAFolder(let p): return "\u{201C}\(p)\u{201D} is not a folder that exists."
         case .intoItself(let p): return "\u{201C}\((p as NSString).lastPathComponent)\u{201D} can\u{2019}t go inside itself."
+        case .appFolder: return "This iCloud folder belongs to an app, which would lose its files."
         case .unsupported: return "TouchSnap can't do that here."
         }
     }
@@ -608,16 +608,16 @@ public func rcWindowsPath(_ posix: String) -> String {
     return "\\" + parts.joined(separator: "\\")
 }
 
-/// Paste Here: moves items into `dir` the way Finder does. A taken name gets a
-/// free one ("x 2.txt"); nothing is ever replaced. Items already in `dir` stay
-/// put. One failure doesn't stop the rest.
 /// New and pasted items are shown in a Finder window, except on the Desktop,
 /// where they are already in view (a window would open the Desktop folder).
 public func rcRevealInWindow(_ dir: URL, home: String) -> Bool {
     dir.standardizedFileURL.path != URL(fileURLWithPath: home).appendingPathComponent("Desktop").path
 }
 
-public func rcMove(_ items: [URL], into dir: URL, fm: FileManager = .default) -> (moved: [URL], failed: [(URL, Error)]) {
+/// Paste Here: moves items into `dir` the way Finder does. A taken name gets a
+/// free one ("x 2.txt"); nothing is ever replaced. Items already in `dir` stay
+/// put. One failure doesn't stop the rest.
+public func rcMove(_ items: [URL], into dir: URL, home: String = NSHomeDirectory(), fm: FileManager = .default) -> (moved: [URL], failed: [(URL, Error)]) {
     var isDir: ObjCBool = false
     guard fm.fileExists(atPath: dir.path, isDirectory: &isDir), isDir.boolValue, !rcIsPackage(dir) else {
         return ([], items.map { ($0, RCError.notAFolder(dir.path)) })
@@ -628,6 +628,7 @@ public func rcMove(_ items: [URL], into dir: URL, fm: FileManager = .default) ->
         // Resolve the folder it's in, not the item: a symlink moves as itself.
         let from = item.deletingLastPathComponent().resolvingSymlinksInPath().path + "/" + item.lastPathComponent
         if (from as NSString).deletingLastPathComponent == to { moved.append(item); continue }
+        if rcIsCloudAppFolder(from, home: home) { failed.append((item, RCError.appFolder)); continue }
         if to == from || to.hasPrefix(from + "/") { failed.append((item, RCError.intoItself(item.path))); continue }
         // attributesOfItem doesn't follow links, so a dangling link still counts.
         guard let attrs = try? fm.attributesOfItem(atPath: item.path) else {

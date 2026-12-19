@@ -1,3 +1,4 @@
+import Carbon.HIToolbox
 import CoreGraphics
 import Testing
 @testable import TapwiseCore
@@ -60,6 +61,27 @@ struct CutClipboardTests {
     @Test func givesUpWhenFinderCopiedNothing() {
         #expect(cutClipboardStep(countAtCut: 5, count: 5, waited: 1.0) == .giveUp, "nothing selected: no cut")
         #expect(cutClipboardStep(countAtCut: 5, count: 6, waited: 1.0) == .take, "a late copy still counts")
+    }
+}
+
+/// The keys TouchSnap presses sit in other places on other keyboards.
+struct KeyPositionTests {
+    @MainActor @Test func findsKeysOnTheLayout() throws {
+        let sources = try #require(TISCreateInputSourceList(nil, true)?.takeRetainedValue() as? [TISInputSource])
+        func key(_ c: Character, _ id: String) throws -> Int64? {
+            let s = try #require(sources.first {
+                TISGetInputSourceProperty($0, kTISPropertyInputSourceID).map { Unmanaged<CFString>.fromOpaque($0).takeUnretainedValue() as String } == "com.apple.keylayout." + id
+            })
+            let raw = try #require(TISGetInputSourceProperty(s, kTISPropertyUnicodeKeyLayoutData))
+            return keycode(of: c, layout: Unmanaged<CFData>.fromOpaque(raw).takeUnretainedValue() as Data, keyboardType: 40)
+        }
+        #expect(try key("c", "US") == 8 && key("[", "US") == 33 && key(".", "US") == 47)
+        #expect(try key("c", "Dvorak") == 34 && key("[", "Dvorak") == 27 && key(".", "Dvorak") == 14)
+        #expect(try key("[", "German") == nil, "needs Option there")
+        // These type other letters without ⌘, and US ones with it.
+        for id in ["Urdu", "Russian", "DVORAK-QWERTYCMD"] {
+            #expect(try key("c", id) == 8 && key("[", id) == 33 && key(".", id) == 47, "\(id)")
+        }
     }
 }
 

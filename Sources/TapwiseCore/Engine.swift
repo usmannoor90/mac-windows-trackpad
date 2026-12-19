@@ -211,6 +211,14 @@ func ensureDoubleClickTime() {
 // ---------------------------------------------------------------------------
 // Supervisor: device and event-tap health checks, once a second, on its own thread
 // ---------------------------------------------------------------------------
+/// Opens `app` once this copy has quit, however long that takes.
+public func openAfterQuit(_ app: URL) {
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: "/bin/sh")
+    p.arguments = ["-c", "while kill -0 $1 2>/dev/null; do sleep 0.2; done; sleep 1; /usr/bin/open \"$0\"", app.path, "\(getpid())"]
+    try? p.run()
+}
+
 public final class Engine {
     public static let shared = Engine()
 
@@ -345,15 +353,13 @@ public final class Engine {
     private func relaunch(_ why: String) -> Never {
         log.warning("\(why, privacy: .public); relaunching")
         shutdown()
-        let path = Bundle.main.bundlePath
-        if path.hasSuffix(".app") {
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: "/bin/sh")
-            p.arguments = ["-c", "sleep 2; /usr/bin/open -n \"$0\"", path]
-            try? p.run()
-        }
+        beforeExit()
+        if Bundle.main.bundlePath.hasSuffix(".app") { openAfterQuit(Bundle.main.bundleURL) }
         exit(0)
     }
+
+    /// Set by the app: work to finish before the engine restarts it.
+    public var beforeExit: () -> Void = {}
 
     private func loop() {
         var reattachBackoff = 30.0
