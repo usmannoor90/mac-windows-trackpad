@@ -33,10 +33,10 @@ final class CutBoard: ObservableObject {
                 self?.clear()
             }
         }
-        updateCopyKey()
+        updateKeys()
         DistributedNotificationCenter.default().addObserver(
             forName: .init(kTISNotifySelectedKeyboardInputSourceChanged as String), object: nil, queue: .main
-        ) { [weak self] _ in self?.updateCopyKey() }
+        ) { [weak self] _ in self?.updateKeys() }
         post()
     }
 
@@ -76,7 +76,8 @@ final class CutBoard: ObservableObject {
     }
 
     /// Right-click Paste Here finished. TouchSnap moved the files, so Finder's ⌘Z can't undo it.
-    func movedByPasteHere(_ count: Int) { if count > 0 { pill.moved(count, byFinder: false) } }
+    /// Not when something else was cut meanwhile: the pill is showing that.
+    func movedByPasteHere(_ count: Int) { if count > 0, items.isEmpty { pill.moved(count, byFinder: false) } }
 
     /// The × on one file in the pill: the rest stay cut, and on the clipboard.
     func remove(_ url: URL) { cut(items.filter { $0 != url }) }
@@ -135,6 +136,7 @@ final class CutBoard: ObservableObject {
             // Copying something else, or the files moving away, ends the cut.
             watch = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
                 guard let self else { return }
+                self.pill.updateHint()
                 if NSPasteboard.general.changeCount != self.clipboardCount
                     || !self.items.contains(where: { FileManager.default.fileExists(atPath: $0.path) }) {
                     self.clear()
@@ -154,25 +156,17 @@ final class CutBoard: ObservableObject {
             .init(RCNames.cutChanged), object: rcCutBroadcast(items), userInfo: nil, deliverImmediately: true)
     }
 
-    /// ⌘X sends ⌘C to Finder: find where C is on the current keyboard layout.
-    private func updateCopyKey() {
-        guard let source = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
-              let raw = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else { return }
-        let data = Unmanaged<CFData>.fromOpaque(raw).takeUnretainedValue() as Data
-        data.withUnsafeBytes { buf in
-            guard let layout = buf.baseAddress?.assumingMemoryBound(to: UCKeyboardLayout.self) else { return }
-            for code in 0..<UInt16(128) {
-                var dead: UInt32 = 0, length = 0
-                var chars = [UniChar](repeating: 0, count: 4)
-                UCKeyTranslate(layout, code, UInt16(kUCKeyActionDown), 0, UInt32(LMGetKbdType()),
-                               OptionBits(kUCKeyTranslateNoDeadKeysBit), &dead, 4, &length, &chars)
-                if length == 1, chars[0] == UniChar(("c" as Character).asciiValue!) {
-                    copyKeycode = Int64(code)
-                    return
-                }
-            }
-        }
+    /// ⌘X sends ⌘C to Finder and Delete sends ⌘[: find those keys on the current keyboard layout.
+    private func updateKeys() {
+        if let c = currentKeycode(of: "c") { copyKeycode = c }
+        backKeycode = currentKeycode(of: "[")
     }
+}
+
+func currentKeycode(of c: Character) -> Int64? {
+    guard let source = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
+          let raw = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else { return nil }
+    return keycode(of: c, layout: Unmanaged<CFData>.fromOpaque(raw).takeUnretainedValue() as Data, keyboardType: UInt32(LMGetKbdType()))
 }
 
 /// The pill at the top of the screen, hanging from the notch on Macs that have
@@ -206,6 +200,7 @@ final class CutPill {
         if !model.open || model.moved != nil { model.small = !features.cutPillFull }
         model.moved = nil
         model.urls = urls
+        updateHint()
         if urls.count <= PillModel.shown { model.expanded = false }
         for url in urls.prefix(PillModel.shown) where model.previews[url] == nil {
             model.previews[url] = NSWorkspace.shared.icon(forFile: url.path)
@@ -220,8 +215,15 @@ final class CutPill {
         update()
     }
 
+    /// ⌘V and Esc work on the cut only while the keys are on; Pause can change that at any time.
+    func updateHint() {
+        let on = features.finderCut && !Engine.shared.paused
+        if model.keysOn != on { model.keysOn = on }
+    }
+
     /// The paste finished: a green check, then the pill tucks away.
     func moved(_ count: Int, byFinder: Bool) {
+        guard features.cutPill else { return hide() }
         model.canUndo = byFinder
         present(true) { self.model.moved = count }
         let w = DispatchWorkItem { [weak self] in self?.hide() }
@@ -309,6 +311,7 @@ final class PillModel: ObservableObject {
     @Published var previews: [URL: NSImage] = [:]
     @Published var moved: Int?
     @Published var canUndo = false  // Finder moved them, so its ⌘Z puts them back
+    @Published var keysOn = true
     @Published var expanded = false  // "+N" clicked: every cut file in a list
     @Published var small = false  // just the count, so it hides less of the window below
     @Published var away = false  // another app is in front: small, as a reminder
@@ -377,7 +380,7 @@ struct CutPillView: View {
                     Text(model.urls.count == 1 ? "1 item cut" : "\(model.urls.count) items cut")
                         .font(.system(size: 13, weight: .semibold))
                     Spacer()
-                    Text("\u{2318}V to move here \u{00B7} esc to cancel").font(.system(size: 11)).foregroundStyle(.white.opacity(0.6))
+                    Text(model.keysOn ? "\u{2318}V to move here \u{00B7} esc to cancel" : "\u{2318}V only copies now \u{00B7} \u{00D7} to cancel").font(.system(size: 11)).foregroundStyle(.white.opacity(0.6))
                     sizeButton
                     cancelButton
                 }

@@ -104,10 +104,7 @@ final class Updater: ObservableObject {
     }
 
     private static func relaunch() {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/bin/sh")
-        p.arguments = ["-c", "sleep 1; /usr/bin/open \"$0\"", Bundle.main.bundleURL.path]
-        try? p.run()
+        openAfterQuit(Bundle.main.bundleURL)
         NSApp.terminate(nil)
     }
 }

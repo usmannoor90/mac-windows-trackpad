@@ -56,9 +56,9 @@ final class RightClickActions {
         // Never in system or Library folders.
         let home = String(cString: getpwuid(getuid())!.pointee.pw_dir)
         guard rcRequestAllowed(req, home: home) else {
-            // Say so: /tmp is really /private/tmp, so a silent refusal there looks like a broken menu.
+            // Say so: a silent refusal looks like a broken menu.
             if [.newFile, .newFolder, .paste].contains(req.action) {
-                Self.alert("TouchSnap can\u{2019}t do that here", "TouchSnap doesn\u{2019}t create or move files in system folders like Library or /tmp.")
+                Self.alert("TouchSnap can\u{2019}t do that here", "TouchSnap doesn\u{2019}t create or move files in system folders like Library.")
             }
             return
         }
@@ -107,8 +107,9 @@ final class RightClickActions {
     private func toggleHiddenFiles() {
         let before = Self.finderShowsHidden()
         let src = CGEventSource(stateID: .hidSystemState)
+        let key = currentKeycode(of: ".") ?? 47  // 47: its place on a US keyboard
         for down in [true, false] {
-            let e = CGEvent(keyboardEventSource: src, virtualKey: 47, keyDown: down)  // 47: period
+            let e = CGEvent(keyboardEventSource: src, virtualKey: CGKeyCode(key), keyDown: down)
             e?.flags = [.maskCommand, .maskShift]
             e?.post(tap: .cghidEventTap)
         }
@@ -160,6 +161,10 @@ final class RightClickActions {
             DispatchQueue.main.async { Self.alert("Couldn\u{2019}t open in \(app.deletingPathExtension().lastPathComponent)", error.localizedDescription) }
         }
     }
+
+    /// Before quitting: a move cut short between drives leaves half a file under its real name.
+    /// shortcut: the app doesn't respond meanwhile; show progress if long moves turn out common.
+    func finishMoves() { queue.sync {} }
 
     private func paste(into dir: URL) {
         let items = CutBoard.shared.takeForPaste()

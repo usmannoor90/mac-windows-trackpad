@@ -3,6 +3,16 @@
 All notable changes. Each version's section becomes its GitHub release notes
 (see [RELEASING.md](RELEASING.md)). Versions follow [semver](https://semver.org).
 
+## [2.12.1] - 2026-12-19
+### Fixed
+- In iCloud Drive, the file or folder you right-click is now highlighted, so you can see what TouchSnap's menu will act on.
+- An app's own iCloud Drive folder (like TextEdit) cut with ⌘X is no longer moved by Paste Here, so the app keeps its files.
+- Quitting or updating TouchSnap now waits for a Paste Here move to finish, so it can't leave half a file on another drive.
+- Delete (go back) and Show Hidden Files press the right keys on Dvorak and other layouts. On keyboards where [ needs Option, such as German, Delete in Finder is left alone.
+- ⌘X cuts files again on the "Dvorak – QWERTY ⌘" keyboard, where it opened Get Info instead.
+- The pill says that ⌘V only copies when ⌘X and ⌘V are off or TouchSnap is paused, stays up for a new cut when an earlier Paste Here finishes, and stays hidden when you turned it off.
+- With TouchSnap's right-click menu off, it no longer touches right-clicks in iCloud Drive.
+
 ## [2.12.0] - 2026-12-19
 ### Added
 - The right-click menu now works in iCloud Drive. macOS leaves TouchSnap's items out there, so TouchSnap shows its own menu with the same items, and "Finder Menu…" at the end opens Finder's. Hold ⌥ to go straight to Finder's menu.

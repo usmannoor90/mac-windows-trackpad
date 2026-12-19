@@ -41,6 +41,10 @@ extension Engine_ {
             fk.remapNow = true
             ev = fk.handle(.keyDown, key(KEY_DELETE, flags: .maskCommand))
             #expect(code(ev) == KEY_DELETE, "Cmd+Delete (Move to Trash) untouched")
+            backKeycode = nil
+            defer { backKeycode = KEY_LEFT_BRACKET }
+            ev = fk.handle(.keyDown, key(KEY_DELETE))
+            #expect(code(ev) == KEY_DELETE && !hasCmd(ev), "no plain [ on this keyboard: Delete left alone")
             ev = fk.handle(.keyDown, key(0))
             #expect(code(ev) == 0 && !hasCmd(ev), "letters untouched")
         }
